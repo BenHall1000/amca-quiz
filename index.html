@@ -65,6 +65,16 @@ input[type=text]:focus-visible,button:focus-visible{outline:3px solid var(--lemo
   @keyframes factpop2{from{opacity:0;transform:translateY(24px) scale(.95)}to{opacity:1;transform:none}}
 }
 .bigscore{font-size:clamp(84px,26vw,140px);font-weight:800;line-height:.9;letter-spacing:-.04em;color:var(--lemon);margin:6px 0 4px}
+.jhelp{margin-top:22px;text-align:left}
+.jbox{background:var(--grape);border-radius:18px;padding:18px 18px 20px;margin-top:14px}
+.jbox p{margin:0 0 10px}
+.jbox .jt{font-weight:800;font-size:19px}
+.jbox ul{margin:0 0 6px;padding-left:20px;color:var(--mute);line-height:1.35}
+.jbox li{margin-bottom:8px}
+.jbox .btn{margin-top:10px}
+.jbox.jwarn{background:var(--lemon);color:var(--ink)}
+.jbox.jwarn .btn.ghost{color:var(--ink);border-color:var(--ink)}
+.jurl{display:block;width:100%;margin-top:10px;font:inherit;font-size:15px;padding:10px 12px;border-radius:12px;border:2px solid var(--grape2);background:var(--ink);color:var(--cream)}
 .pulse{display:inline-block;width:14px;height:14px;border-radius:50%;background:var(--mint);margin-right:8px}
 @media (prefers-reduced-motion:no-preference){
   .timer-fill{transition:width .12s linear}
@@ -277,7 +287,7 @@ function showLanding(msg = '') {
 /* ============================================================
    PLAYER (phone)
    ============================================================ */
-const P = { pid: '', name: '', code: '', peer: null, conn: null, view: null, tick: null, retry: null, shownAt: 0, joined: false };
+const P = { pid: '', name: '', code: '', peer: null, conn: null, view: null, tick: null, retry: null, shownAt: 0, joined: false, watch: null, stage: '', stageAt: 0, t0: 0, restarts: 0, lastErr: '' };
 
 function playerBoot() {
   P.code = (params.get('join') || '').toUpperCase().slice(0, 4);
@@ -317,10 +327,80 @@ function netMsg(text) {
   el.textContent = text;
 }
 
+/* ---- Joining: show where the connection is up to, offer help, and never hang silently ---- */
+const IN_APP = /FBAN|FBAV|FB_IAB|Instagram|LinkedInApp|MicroMessenger|Snapchat|Pinterest|KAKAOTALK|MSTeams|GSA\/|; wv\)/i.test(navigator.userAgent || '');
+const JOIN_HELP_MS = 10000;      // show the help panel if joining takes longer than this
+const JOIN_RESTART_MS = 12000;   // quietly start a fresh attempt if a stage has not moved on after this long
+const JOIN_MAX_RESTARTS = 6;
+const STAGE_TEXT = {
+  load: 'Loading the connection tools…',
+  server: 'Reaching the game server…',
+  host: 'Finding the game on the big screen…',
+  wait: 'Connected. Joining the game…'
+};
+function setStage(stage) {
+  P.stage = stage; P.stageAt = performance.now();
+  const el = $('jstage'); if (el) el.textContent = STAGE_TEXT[stage] || '';
+}
+function stopWatch() { clearInterval(P.watch); P.watch = null; }
+function startWatch() {
+  stopWatch(); P.t0 = performance.now(); P.restarts = 0;
+  P.watch = setInterval(() => {
+    if (P.joined || !$('jstage')) return stopWatch();
+    const now = performance.now();
+    if (now - P.t0 > JOIN_HELP_MS) renderJoinHelp();
+    if (now - P.stageAt > JOIN_RESTART_MS && P.restarts < JOIN_MAX_RESTARTS) { P.restarts++; openPlayerPeer(); }
+  }, 1000);
+}
+async function copyLink(btn) {
+  const url = location.href;
+  try { await navigator.clipboard.writeText(url); btn.textContent = 'Link copied. Paste it into Safari or Chrome.'; }
+  catch (e) {
+    if (btn.nextElementSibling && btn.nextElementSibling.classList.contains('jurl')) return;
+    btn.insertAdjacentHTML('afterend', '<input type="text" class="jurl" readonly value="' + esc(url) + '">');
+    const i = btn.nextElementSibling; i.focus(); i.select();
+  }
+}
+function helpMessage() {
+  if (P.lastErr === 'peer-unavailable') return 'Cannot find game ' + P.code + '. Check the code on the big screen, and that the host has started the game.';
+  if (P.stage === 'wait') return 'Connected, but the big screen has not replied yet. Hang on a moment.';
+  if (P.stage === 'host') return 'Your phone reached the game server but cannot connect to the big screen yet.';
+  return 'Your phone is not reaching the game server yet. Check your signal.';
+}
+function renderInAppNotice() {
+  const box = $('jhelp'); if (!box || $('jwarn')) return;
+  box.insertAdjacentHTML('afterbegin', `<div class="jbox jwarn" id="jwarn"><p class="jt">Opened inside another app?</p><p>If this page does not connect, open it in Safari or Chrome instead.</p><button class="btn ghost" id="jcopy0">Copy link</button></div>`);
+  $('jcopy0').onclick = e => copyLink(e.currentTarget);
+}
+function renderJoinHelp() {
+  const box = $('jhelp'); if (!box) return;
+  if (!$('jmsg')) {
+    box.insertAdjacentHTML('beforeend', `<div class="jbox" id="jbox"><p class="jt">Taking longer than usual</p><p id="jmsg"></p>
+      <ul>
+        <li>Open this link in Safari or Chrome. If it is open inside another app, tap the menu or Share button and choose Open in browser.</li>
+        <li>Turn off any VPN, iCloud Private Relay or low data mode.</li>
+        <li>Switch between Wi-Fi and mobile data, then tap Try again.</li>
+      </ul>
+      <button class="btn primary" id="jretry">Try again</button>
+      <button class="btn ghost" id="jcopy">Copy link</button></div>`);
+    $('jretry').onclick = () => { P.restarts = 0; P.t0 = performance.now(); P.lastErr = ''; openPlayerPeer(); };
+    $('jcopy').onclick = e => copyLink(e.currentTarget);
+  }
+  $('jmsg').textContent = helpMessage();
+}
+
 async function playerConnect() {
-  app.innerHTML = '<main class="narrow center"><h1>Joining</h1><p class="sub"><span class="pulse"></span>Connecting to the game</p></main>';
+  P.joined = false; P.lastErr = '';
+  app.innerHTML = '<main class="narrow center"><h1>Joining</h1><p class="sub"><span class="pulse"></span><span id="jstage"></span></p><div id="jhelp" class="jhelp"></div></main>';
+  setStage('load');
+  if (IN_APP) renderInAppNotice();
   const ok = await ensurePeer();
-  if (!ok) { app.innerHTML = '<main class="narrow"><h1>Cannot load</h1><p class="lede">This page needs an internet connection. Check your signal and reload.</p></main>'; return; }
+  if (!ok) {
+    stopWatch();
+    app.innerHTML = '<main class="narrow center"><h1>Cannot load</h1><p class="lede">This page needs an internet connection. Check your signal, then try again.</p><button class="btn primary" id="jretry0">Try again</button></main>';
+    $('jretry0').onclick = playerConnect; return;
+  }
+  startWatch();
   openPlayerPeer();
 }
 
@@ -328,18 +408,21 @@ function openPlayerPeer() {
   clearTimeout(P.retry);
   try { if (P.peer) P.peer.destroy(); } catch (e) {}
   P.conn = null;
+  setStage('server');
   const retry = () => { clearTimeout(P.retry); netMsg('Reconnecting…'); P.retry = setTimeout(openPlayerPeer, 2500); };
   const peer = new Peer();
   P.peer = peer;
   peer.on('open', () => {
+    setStage('host');
     const conn = peer.connect(PREFIX + P.code, { reliable: true });
     P.conn = conn;
-    conn.on('open', () => { netMsg(''); conn.send({ t: 'join', pid: P.pid, name: P.name }); });
+    conn.on('open', () => { netMsg(''); setStage('wait'); conn.send({ t: 'join', pid: P.pid, name: P.name }); });
     conn.on('data', onHostMsg);
     conn.on('close', retry);
     conn.on('error', retry);
   });
   peer.on('error', e => {
+    P.lastErr = e.type || '';
     if (e.type === 'peer-unavailable') { if (!P.joined) { netMsg('Cannot find game ' + P.code + '. Retrying…'); } else netMsg('Reconnecting…'); }
     retry();
   });
@@ -349,11 +432,11 @@ function openPlayerPeer() {
 function onHostMsg(d) {
   if (!d || typeof d !== 'object') return;
   if (d.t === 'error') {
-    P.joined = false; lsDel('amcaquiz-last'); clearTimeout(P.retry);
+    stopWatch(); P.joined = false; lsDel('amcaquiz-last'); clearTimeout(P.retry);
     try { P.peer.destroy(); } catch (e) {}
     netMsg(''); return playerNameForm(d.msg || 'Could not join.');
   }
-  if (d.t === 'state') { P.joined = true; netMsg(''); P.view = d; P.shownAt = performance.now(); renderPlayer(); }
+  if (d.t === 'state') { P.joined = true; stopWatch(); netMsg(''); P.view = d; P.shownAt = performance.now(); renderPlayer(); }
 }
 
 function renderPlayer() {
